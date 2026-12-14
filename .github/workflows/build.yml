@@ -1,51 +1,69 @@
 name: Build APK
+
 on:
   workflow_dispatch:
   push:
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Unzip project if uploaded as zip
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Locate or extract Android project
+        shell: bash
         run: |
-          if [ -f VoidSpeak.zip ]; then unzip -q -o VoidSpeak.zip; fi
-          if [ -d VoidSpeak ]; then echo "PROJECT_DIR=VoidSpeak" >> $GITHUB_ENV; else echo "PROJECT_DIR=." >> $GITHUB_ENV; fi
-      - uses: actions/setup-java@v4
+          set -euo pipefail
+
+          # Accept either an already-extracted project or the uploaded ZIP.
+          if [ -f "VoidSpeak2_0.zip" ]; then
+            unzip -q -o "VoidSpeak2_0.zip"
+          elif [ -f "VoidSpeak.zip" ]; then
+            unzip -q -o "VoidSpeak.zip"
+          fi
+
+          if [ -f "settings.gradle.kts" ] && [ -f "build.gradle.kts" ]; then
+            PROJECT_DIR="."
+          elif [ -f "VoidSpeak/settings.gradle.kts" ] && [ -f "VoidSpeak/build.gradle.kts" ]; then
+            PROJECT_DIR="VoidSpeak"
+          else
+            echo "Could not find the Gradle project."
+            echo "Repository contents:"
+            find . -maxdepth 3 -type f | sort | head -200
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Using Gradle project directory: $PROJECT_DIR"
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
-      - uses: gradle/actions/setup-gradle@v4
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: 8.7
+          gradle-version: "8.7"
+
       - name: Build debug APK
+        shell: bash
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
-          set +e
+          set -o pipefail
           gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log
-          code=${PIPESTATUS[0]}
-          if [ $code -ne 0 ]; then
-            echo "## BUILD FAILED - key errors" >> $GITHUB_STEP_SUMMARY
-            echo '```' >> $GITHUB_STEP_SUMMARY
-            grep -E "^e: |error:|What went wrong|Caused by" -A2 build.log | head -60 >> $GITHUB_STEP_SUMMARY
-            echo '```' >> $GITHUB_STEP_SUMMARY
-          fi
-          exit $code
-      - uses: actions/upload-artifact@v4
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
         with:
           name: VoidSpeak-apk
           path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
-      - name: Unit tests (do not block the APK)
+          if-no-files-found: error
+
+      - name: Run unit tests
         continue-on-error: true
+        shell: bash
         working-directory: ${{ env.PROJECT_DIR }}
-        run: |
-          set +e
-          gradle testDebugUnitTest --no-daemon 2>&1 | tee test.log
-          code=${PIPESTATUS[0]}
-          if [ $code -ne 0 ]; then
-            echo "## UNIT TESTS FAILED" >> $GITHUB_STEP_SUMMARY
-            echo '```' >> $GITHUB_STEP_SUMMARY
-            grep -E "FAILED|AssertionError|Expected|expected" -A2 test.log | head -40 >> $GITHUB_STEP_SUMMARY
-            echo '```' >> $GITHUB_STEP_SUMMARY
-          fi
-          exit $code
+        run: gradle testDebugUnitTest --no-daemon
